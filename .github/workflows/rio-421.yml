@@ -1,0 +1,21 @@
+name: Publicar Rio OS 0004-B.1
+on:
+  push:
+    branches: [master]
+    paths:
+      - '.github/workflows/rio-421.yml'
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conferir pacote e publicar prévia
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          file=rio-os-update_4.2.1_amd64.deb
+          gh api "repos/$GITHUB_REPOSITORY/contents/updates/4.2.1/$file?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw+json' > "$file"
+          echo "f4e363d91d6555e1cadf059464511b279e2721529b00c32a91d80bca8f0c0def  $file" | sha256sum -c -
+          gh release create v4.2.1 "$file" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Joa Rio OS 0004-B.1 • Teste na VMware" --notes "Prévia experimental para a 0004-B x64. Inclui o relógio antes da senha, redes e entrada automática opcional. Faça um snapshot antes de instalar. Para ver o relógio, escolha Pedir senha ao ligar e reinicie. Sem validação em VM. O bloqueio da sessão Xfce continua separado."
