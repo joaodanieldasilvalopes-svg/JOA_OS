@@ -1,0 +1,46 @@
+name: Rio OS 0004-B.3 • verificar cursor e publicar
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/rio-423.yml']
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir pacote e testar a interface gráfica
+        working-directory: updates/4.2.3
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y python3-gi python3-gi-cairo gir1.2-gtk-3.0 xvfb xauth xdotool librsvg2-common
+          dpkg-deb -x rio-os-update_4.2.3_amd64.deb extracted
+          unzip -q Rio-Update-4B3.zip
+          sed -i "s|^helper=.*|helper='$PWD/extracted/usr/local/sbin/rio-install-update'|" extracted/usr/local/bin/rio-update
+          sed -i "s|/usr/share/backgrounds/rio|$PWD/extracted/usr/share/backgrounds/rio|g;s|/usr/share/rio-os/pointer.svg|$PWD/extracted/usr/share/rio-os/pointer.svg|g" extracted/usr/local/bin/rio-clock-screen extracted/usr/local/bin/rio-ui
+          for ui in extracted/usr/local/bin/rio-clock-screen extracted/usr/local/bin/rio-ui extracted/usr/local/bin/rio-update Instalar-Rio-4B3.run; do
+            timeout 12 xvfb-run -a -s '-screen 0 1280x720x24' /usr/bin/python3 smoke423.py "$ui"
+          done
+  publicar:
+    needs: validar
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publicar os arquivos verificados
+        working-directory: updates/4.2.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          gh release create v4.2.3 rio-os-update_4.2.3_amd64.deb Rio-Update-4B3.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Joa Rio OS 0004-B.3 • Relógio e personalização" --notes "Teste na VMware com um snapshot. Inclui o relógio ao iniciar, cursor próprio, sete fundos em 4K, Lago na resolução original, galeria e tema Joa. A entrada automática continua sem autenticação. O bloqueio manual da sessão do Xfce permanece separado. Reinicie após instalar e abra Configurações → Personalização."
