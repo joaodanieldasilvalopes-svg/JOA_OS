@@ -1,0 +1,51 @@
+name: Rio OS Home 1011 • validar pacote e publicar
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/rio-1011.yml']
+permissions:
+  contents: read
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Conferir integridade, versão e proteção da atualização
+        working-directory: updates/4.4.2
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          pkg=rio-os-update_4.4.2_amd64.deb
+          test "$(dpkg-deb -f "$pkg" Package)" = rio-os-update
+          test "$(dpkg-deb -f "$pkg" Architecture)" = amd64
+          test "$(dpkg-deb -f "$pkg" Version)" = 4.4.2
+          dpkg-deb -e "$pkg" control
+          dpkg-deb -x "$pkg" extracted
+          sh -n control/preinst
+          sh control/preinst upgrade 4.4.1
+          sh control/preinst upgrade 4.4.2
+          if sh control/preinst upgrade 4.2.3; then exit 1; fi
+          if sh control/preinst install; then exit 1; fi
+          python3 -m py_compile extracted/usr/local/bin/rio-greeter-1011 extracted/usr/local/bin/rio-clock-login
+          bash -n extracted/usr/local/bin/rio-panel-1011 extracted/usr/local/bin/rio-avatar-sync
+  publicar:
+    needs: validar
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publicar atualização experimental
+        working-directory: updates/4.4.2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+          gh release create v4.4.2 rio-os-update_4.4.2_amd64.deb SHA256SUMS --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Joa Rio OS Home 1.0 Alpha • Build 1011" --notes-file README.md
