@@ -1,0 +1,144 @@
+#!/usr/bin/python3 -I
+"""Rio Update • download now and install offline later. No reboot from here."""
+from pathlib import Path
+import os,sys,subprocess as sp,re,runpy
+V='4.6.1'
+DIGEST='d22817aefa4326153f215565075b53f6ee6536e0add5b18ce020b64417840710'
+TITLE='Rio Update • '+('1040 RTM' if V[0]!='@' else 'Preparar atualização')
+ROOT=Path('/var/cache/joa-offline')
+def dialog(kind,text,*args):
+ return sp.call(['zenity','--'+kind,'--no-markup','--width=480','--title='+TITLE,'--text='+text,*args])==0
+def current():
+ return sp.check_output(['dpkg-query','-W','-f=${Status}|${Version}','rio-os-update'],text=True).strip()
+ADMIN=r"""
+from pathlib import Path
+import os,sys,re,hashlib,subprocess as sp,shutil,urllib.request,tempfile,json,fcntl,stat
+os.chdir('/')
+os.environ.clear();os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin',HOME='/root',LANG='C.UTF-8',DEBIAN_FRONTEND='noninteractive')
+mode,v,digest,original=sys.argv[1:]
+if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,4}',v) or not re.fullmatch('[a-f0-9]{64}',digest):sys.exit(2)
+name='rio-os-update_'+v+'_amd64.deb'
+root=Path('/var/cache/joa-offline')
+root.mkdir(mode=0o755,exist_ok=True)
+if root.is_symlink() or root.stat().st_uid or root.stat().st_mode&0o022:sys.exit(2)
+lock=(root/'lock').open('a')
+fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+def version():return sp.check_output(['dpkg-query','-W','-f=${Status}|${Version}','rio-os-update'],text=True).strip()
+if version()!=original or not original.startswith('install ok installed|'):sys.exit(10)
+def compare(x,op,y):return sp.call(['dpkg','--compare-versions',x,op,y])==0
+old=original.split('|')[1]
+if not compare(old,'lt',v) or not compare(old,'ge','4.4.1'):sys.exit(10)
+if sp.check_output(['dpkg','--print-architecture'],text=True).strip()!='amd64':sys.exit(10)
+if Path('/var/lib/rio-os/applying').exists():sys.exit(11)
+target=root/(v+'-'+digest)
+def sha(p):
+ with p.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+def inventory(d):
+ return {str(p.relative_to(d)):sha(p) for p in d.rglob('*.deb') if p.is_file()}
+def status(t):print(t,flush=True)
+log=open('/var/log/joa-offline.log','a')
+def run(*args):sp.run(args,check=True,stdin=sp.DEVNULL,stdout=log,stderr=sp.STDOUT)
+def apt(d,*opts):
+ run('apt-get','-y','--no-remove','-o','DPkg::Lock::Timeout=30','-o','Dpkg::Options::=--force-confold','-o','Dir::Cache::archives='+str(d/'archives')+'/',*opts,'install',str(d/name))
+def local(d,*opts):
+ # APT must receive absolute filenames. Disable all sources for this single invocation.
+ archives=sorted(str(p) for p in (d/'archives').glob('*.deb') if not p.is_symlink())
+ run('apt-get','-y','--no-remove','-o','Dir::Etc::sourcelist=/dev/null','-o','Dir::Etc::sourceparts=-','-o','DPkg::Lock::Timeout=40','-o','Dpkg::Options::=--force-confold',*opts,'install',str(d/name),*archives)
+def check(d):
+ m=json.loads((d/'ready').read_text())
+ if m['from']!=original or sha(d/name)!=digest or inventory(d)!=m['files'] or m['status']!=sha(Path('/var/lib/dpkg/status')):sys.exit(12)
+if mode=='prepare':
+ if shutil.disk_usage(root).free<1024**3:sys.exit(13)
+ status('Baixando a atualização da Joa…')
+ with tempfile.TemporaryDirectory(dir=root) as tmp:
+  d=Path(tmp);d.chmod(0o755);(d/'archives').mkdir()
+  p=d/name
+  url='https://github.com/joaodanieldasilvalopes-svg/JOA_OS/releases/download/v'+v+'/'+name
+  with urllib.request.urlopen(url,timeout=60) as f,p.open('xb') as out:
+   while data:=f.read(131072):
+    if out.tell()+len(data)>512*1024**2:sys.exit(12)
+    out.write(data)
+  if sha(p)!=digest:sys.exit(12)
+  for k,x in [('Package','rio-os-update'),('Version',v),('Architecture','amd64')]:
+   if sp.check_output(['dpkg-deb','-f',str(p),k],text=True).strip()!=x:sys.exit(12)
+  status('Preparando os pacotes necessários para este computador…')
+  try:run('apt-get','-o','Acquire::Retries=2','update')
+  except sp.CalledProcessError:pass
+  apt(d,'--download-only')
+  for link in (d/'archives').glob('*.deb'):
+   if link.is_symlink():
+    if link.resolve()!=p.resolve():sys.exit(12)
+    link.unlink()
+  local(d,'--simulate')
+  (d/'ready').write_text(json.dumps({'from':original,'files':inventory(d),'status':sha(Path('/var/lib/dpkg/status'))}))
+  check(d)
+  if target.exists():shutil.rmtree(target)
+  d.rename(target)
+ (root/'latest.tmp').write_text(v+' '+digest)
+ os.replace(root/'latest.tmp',root/'latest')
+elif mode=='install':
+ status('Conferindo os arquivos locais…')
+ check(target)
+ local(target,'--simulate')
+ guard='/usr/local/sbin/rio-guard'
+ configured=Path(guard).is_file() and Path('/var/lib/rio-os/packages/index').is_file()
+ if configured:run(guard,'stage',str(target/name))
+ status('Instalando a partir da cópia local…')
+ local(target)
+ if version()!='install ok installed|'+v:sys.exit(14)
+ if configured:run(guard,'finish')
+ else:
+  dest=Path('/var/lib/rio-os/packages')
+  dest.mkdir(mode=0o700,parents=True,exist_ok=True)
+  shutil.copyfile(target/name,dest/'factory.deb');run(guard,'init')
+ run('systemctl','enable','rio-guard.service')
+ status('Concluindo…')
+ shutil.rmtree(target)
+ if (root/'latest').read_text().strip()==v+' '+digest:(root/'latest').unlink()
+else:sys.exit(2)
+"""
+def operation(mode,v,h,orig):
+ if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,4}',v) or not re.fullmatch('[a-f0-9]{64}',h):raise ValueError()
+ proc=sp.Popen(['pkexec','--disable-internal-agent','/usr/bin/python3','-I','-c',ADMIN,mode,v,h,orig],stdout=sp.PIPE,text=True)
+ bar=sp.Popen(['zenity','--progress','--no-cancel','--pulsate','--auto-close','--width=480','--title='+TITLE,'--text=Aguardando autorização…'],stdin=sp.PIPE,text=True)
+ for line in proc.stdout:
+  try:bar.stdin.write('# '+line);bar.stdin.flush()
+  except BrokenPipeError:pass
+ rc=proc.wait()
+ try:bar.stdin.close()
+ except BrokenPipeError:pass
+ bar.wait()
+ if rc:
+  dialog('error',{10:'A versão instalada mudou ou não é compatível.',11:'Há uma atualização interrompida. Confira o Rio Repair.',12:'Os arquivos ou o sistema mudaram. Prepare o download novamente.',13:'Libere pelo menos 1 GB de espaço.',126:'Autorização cancelada.',127:'Não foi possível obter autorização.'}.get(rc,'Operação incompleta. Veja /var/log/joa-offline.log e confira o Rio Repair.'))
+ return rc==0
+def main():
+ if os.geteuid()==0:return
+ orig=current()
+ if not orig.startswith('install ok installed|'):raise ValueError()
+ old=orig.split('|')[1]
+ if sp.call(['dpkg','--compare-versions',old,'ge','4.4.1']) or 'VERSION_ID="13"' not in Path('/etc/os-release').read_text() or sp.check_output(['dpkg','--print-architecture'],text=True).strip()!='amd64':
+  return dialog('error','Use o Joa OS Home x64 com base Debian 13 a partir da Build 1010.')
+ v,h=V,DIGEST
+ if v.startswith('@'):
+  try:v,h=(ROOT/'latest').read_text().split()
+  except (ValueError,OSError):
+   sys.path.insert(0,'/usr/local/lib/rio-os')
+   item=runpy.run_path('/usr/local/sbin/rio-install-update')['check']()
+   if not item:return dialog('info','Nenhuma atualização principal mais recente.')
+   v,a=item;h=a['digest'][7:]
+ if not re.fullmatch(r'[0-9]+(?:\.[0-9]+){1,4}',v) or not re.fullmatch('[a-f0-9]{64}',h):raise ValueError()
+ if sp.call(['dpkg','--compare-versions',old,'lt',v]):return dialog('info','Esta versão ou uma mais recente já está instalada.')
+ if (ROOT/(v+'-'+h)/'ready').is_file():
+  choice=sp.run(['zenity','--question','--width=480','--title='+TITLE,'--text=O pacote '+v+' já foi baixado. Salve o trabalho e mantenha o computador ligado.','--ok-label=Instalar sem internet','--cancel-label=Fechar','--extra-button=Refazer download'],capture_output=True,text=True)
+  if choice.stdout.strip()=='Refazer download':mode='prepare'
+  elif choice.returncode:return
+  else:mode='install'
+ else:mode='prepare'
+ if mode=='prepare':
+  if not dialog('question','Baixar o pacote '+v+' e as dependências para este computador? Faça um snapshot ou backup antes de atualizar. A instalação só começa quando você confirmar.','--ok-label=Preparar download','--cancel-label=Cancelar'):return
+  if not operation(mode,v,h,orig):return
+  if not dialog('question','Download pronto. Você pode desconectar a internet. Para instalar depois, volte a abrir este mesmo programa.','--ok-label=Instalar agora','--cancel-label=Depois'):return
+ if operation('install',v,h,orig):dialog('info','Atualização instalada. Reinicie o computador quando terminar seu trabalho.')
+if __name__=='__main__':
+ try:main()
+ except Exception:dialog('error','Não foi possível consultar a versão ou abrir o instalador. Verifique o Rio Update.')

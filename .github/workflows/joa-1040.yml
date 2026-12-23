@@ -1,0 +1,81 @@
+name: Joa OS Home 1040 • publicar RTM e experimental
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/joa-1040.yml']
+permissions:
+  contents: read
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validar pacotes e executores
+        shell: bash
+        run: |
+          set -euo pipefail
+          for v in 4.6.1 4.6.1.1; do
+            (
+              cd "updates/$v"
+              sha256sum -c SHA256SUMS
+              pkg="rio-os-update_${v}_amd64.deb"
+              test "$(dpkg-deb -f "$pkg" Version)" = "$v"
+              test "$(dpkg-deb -f "$pkg" Package)" = rio-os-update
+              test "$(dpkg-deb -f "$pkg" Architecture)" = amd64
+              dpkg-deb -R "$pkg" unpacked
+              sh -n unpacked/DEBIAN/preinst
+              sh -n unpacked/DEBIAN/postinst
+              python3 -m py_compile *.run unpacked/usr/local/bin/rio-update unpacked/usr/local/sbin/rio-install-update
+              if [ "$v" = 4.6.1.1 ]; then python3 -m py_compile unpacked/usr/local/bin/rio-offline; fi
+              grep -q "$(sha256sum "$pkg" | cut -d' ' -f1)" *.run
+            )
+          done
+  publicar:
+    needs: verificar
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Publicar e validar os anexos antes de retirar as versões antigas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"
+          for v in 4.6.1.1 4.6.1; do
+            (
+              cd "updates/$v"
+              sha256sum -c SHA256SUMS
+              if [ "$v" = 4.6.1 ]; then
+                title="Joa OS 1.0 Home 1040 RTM"
+                opts=(--latest)
+              else
+                title="Joa OS 1.0 Home 1040 Experimental • instalação offline"
+                opts=(--prerelease --latest=false)
+              fi
+              if ! gh release view "v$v" -R "$repo" >/dev/null 2>&1; then
+                gh release create "v$v" *.deb *.run SHA256SUMS -R "$repo" --target "$GITHUB_SHA" "${opts[@]}" --title "$title" --notes-file README.md
+              fi
+              mkdir -p check
+              gh release download "v$v" -R "$repo" --dir check
+              cmp SHA256SUMS check/SHA256SUMS
+              (cd check; sha256sum -c SHA256SUMS)
+              gh api "repos/$repo/releases/tags/v$v" > check/metadata.json
+              jq -e --arg v "$v" --arg digest "sha256:$(sha256sum *.deb|cut -d' ' -f1)" '(.draft==false) and (.prerelease==($v=="4.6.1.1")) and any(.assets[]; .name==("rio-os-update_"+$v+"_amd64.deb") and .digest==$digest)' check/metadata.json
+            )
+          done
+          test "$(gh api "repos/$repo/releases/latest" --jq .tag_name)" = v4.6.1
+          for pair in 488142866:v4.4.2 486794379:v4.2.3 486778927:v4.2.2 486765205:v4.2.1; do
+            id="${pair%:*}"
+            tag="${pair#*:}"
+            endpoint="repos/$repo/releases/$id"
+            test "$(gh api "$endpoint" --jq '.tag_name')" = "$tag"
+            gh api -X PATCH "$endpoint" -F draft=true --jq '.draft' | grep -qx true
+          done
