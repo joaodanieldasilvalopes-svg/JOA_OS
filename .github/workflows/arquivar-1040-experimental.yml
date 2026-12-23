@@ -1,0 +1,21 @@
+name: Manter somente 1040 RTM pública
+on:
+  push:
+    branches: [master]
+    paths: ['.github/workflows/arquivar-1040-experimental.yml']
+permissions:
+  contents: write
+jobs:
+  arquivar:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Passar somente a 1040 experimental para rascunho
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/releases"
+          test "$(gh api "$api/latest" --jq .id)" = 493778737
+          gh api "$api/493778651" | jq -e '.tag_name=="v4.6.1.1" and .prerelease'
+          gh api -X PATCH "$api/493778651" -F draft=true --jq .draft | grep -qx true
+          test "$(gh api "$api/latest" --jq .tag_name)" = v4.6.1
